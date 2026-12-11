@@ -208,6 +208,10 @@ if should_seed "$DEVCONTAINER/devcontainer.json"; then
   cp "$SCRIPT_DIR/dot_devcontainer/devcontainer.json" "$DEVCONTAINER/"
 fi
 
+if [[ "$RESET" -eq 1 ]] && [[ -e "$DEVCONTAINER"/devcontainer-lock.json ]]; then
+    rm "$DEVCONTAINER"/devcontainer-lock.json
+fi
+
 # devcontainer.json is seeded only when missing (or on --reset), so an existing
 # project keeps its own -- and would then carry the watcher's files without ever
 # registering the Feature that installs and starts them. That is worse than not

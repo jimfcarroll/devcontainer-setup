@@ -3,8 +3,7 @@
 A template and an installer for a sandboxed Claude Code devcontainer. Running
 `init.sh` against a project stamps in a `.devcontainer/`, a bind-mounted home for
 Claude Code's state, a baseline `~/.claude/` configuration, the project-level
-skills in `project_dot_claude/skills/` and a `docs/invariants.md`. A project that uses it keeps a
-clone at `related/devcontainer-setup`, gitignored, for reference.
+skills in `project_dot_claude/skills/` and a `docs/invariants.md`. 
 
 ## What the container provides
 

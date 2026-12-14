@@ -54,7 +54,7 @@ PY
 
 # overlay_devcontainer_json TEMPLATE OVERLAY OUT
 # Writes OUT as the template's devcontainer.json with the project's overlay laid
-# over it. The overlay is .devcontainer/project-specific/devcontainer.json, and
+# over it. The overlay is .devcontainer/project-specific/devcontainer.overlay.json, and
 # it holds only what the project adds or changes. The values are combined by
 # type:
 #   - An object over an object is merged key by key, by these same rules.
@@ -244,11 +244,30 @@ chmod +x "$DEVCONTAINER/ensure-base-image.sh"
 # own packages, files and settings, and a reset that restored the template's
 # bare copy would silently drop them. conf.sh is always seeded, even beside an
 # existing Dockerfile, because the seeded Dockerfile copies it and a COPY of a
-# missing file fails the build. devcontainer.json there is the project's overlay
-# on the template's devcontainer.json; it is seeded as an empty object, and the
-# step that writes .devcontainer/devcontainer.json below reads it.
+# missing file fails the build. devcontainer.overlay.json is the project's
+# overlay on the template's devcontainer.json; it is seeded as an empty object,
+# and the step that writes .devcontainer/devcontainer.json below reads it.
+#
+# The overlay is not named devcontainer.json on purpose. The dev container tools
+# take a .devcontainer/<folder>/devcontainer.json for a second configuration and
+# offer it beside the real one. It was seeded under that name at first, so a
+# project stamped then has its file renamed here, contents and all. If both
+# names exist, the old one is left alone and reported, because only the project
+# can say which of the two it meant.
 mkdir -p "$DEVCONTAINER/project-specific"
-for seed in Dockerfile conf.sh devcontainer.json; do
+if [[ -e "$DEVCONTAINER/project-specific/devcontainer.json" ]]; then
+  if [[ ! -e "$DEVCONTAINER/project-specific/devcontainer.overlay.json" ]]; then
+    mv "$DEVCONTAINER/project-specific/devcontainer.json" \
+       "$DEVCONTAINER/project-specific/devcontainer.overlay.json"
+    echo "  Renamed project-specific/devcontainer.json to devcontainer.overlay.json."
+  else
+    echo "  WARNING: $DEVCONTAINER/project-specific/ holds both devcontainer.json" >&2
+    echo "           and devcontainer.overlay.json. Only devcontainer.overlay.json is" >&2
+    echo "           read. Move anything you need out of devcontainer.json and delete" >&2
+    echo "           it, or VS Code offers it as a second container configuration." >&2
+  fi
+fi
+for seed in Dockerfile conf.sh devcontainer.overlay.json; do
   if [[ ! -e "$DEVCONTAINER/project-specific/$seed" ]]; then
     echo "  Seeding .devcontainer/project-specific/$seed..."
     cp "$SCRIPT_DIR/dot_devcontainer/project-specific/$seed" "$DEVCONTAINER/project-specific/"
@@ -286,7 +305,7 @@ chmod +x "$DEVCONTAINER/firewall-deferred/install.sh" "$DEVCONTAINER/firewall-de
 
 # devcontainer.json, written one of two ways.
 #
-# A project whose overlay, project-specific/devcontainer.json, holds anything
+# A project whose overlay, project-specific/devcontainer.overlay.json, holds anything
 # has its devcontainer.json generated on EVERY run: the template's copy with the
 # overlay laid over it. The overlay is where that project's mounts, extensions
 # and settings live, so the generated file is never edited by hand, and a newer
@@ -306,12 +325,12 @@ chmod +x "$DEVCONTAINER/firewall-deferred/install.sh" "$DEVCONTAINER/firewall-de
 overlay_rc=0
 overlay_devcontainer_json \
   "$SCRIPT_DIR/dot_devcontainer/devcontainer.json" \
-  "$DEVCONTAINER/project-specific/devcontainer.json" \
+  "$DEVCONTAINER/project-specific/devcontainer.overlay.json" \
   "$DEVCONTAINER/devcontainer.json" || overlay_rc=$?
 case "$overlay_rc" in
   0)
-    echo "  Wrote devcontainer.json from the template and project-specific/devcontainer.json."
-    DCJ_RESTORE="take the key that replaces it out of project-specific/devcontainer.json"
+    echo "  Wrote devcontainer.json from the template and project-specific/devcontainer.overlay.json."
+    DCJ_RESTORE="take the key that replaces it out of project-specific/devcontainer.overlay.json"
     ;;
   3)
     if should_seed "$DEVCONTAINER/devcontainer.json"; then

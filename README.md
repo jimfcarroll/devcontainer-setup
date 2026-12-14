@@ -50,7 +50,7 @@ skills in `project_dot_claude/skills/` and a `docs/invariants.md`.
 `.devcontainer/project-specific/conf.sh`; see
 [Opening the firewall for one project](#opening-the-firewall-for-one-project).
 A project adds to `devcontainer.json` in
-`.devcontainer/project-specific/devcontainer.json`; see
+`.devcontainer/project-specific/devcontainer.overlay.json`; see
 [Adding to devcontainer.json for one project](#adding-to-devcontainerjson-for-one-project).
 
 `home_dot_claude/` carries the global `CLAUDE.md`, `settings.json`, the
@@ -76,11 +76,11 @@ who owns them.
 - `devcontainer.json` and each of the template's project skills are seeded when
   missing and replaced only by `--reset`, which replaces a skill's whole
   directory. A skill the project added itself is never touched. A project that
-  has put anything in its `devcontainer.json` overlay is the exception for
+  has put anything in its overlay, `devcontainer.overlay.json`, is the exception for
   `devcontainer.json`: there the file is generated on every run; see
   [Adding to devcontainer.json for one project](#adding-to-devcontainerjson-for-one-project).
 - `.devcontainer/project-specific/`, which holds a `Dockerfile`, a `conf.sh` and
-  a `devcontainer.json` overlay, is seeded file by file when missing and never
+  a `devcontainer.overlay.json`, is seeded file by file when missing and never
   overwritten, not even by `--reset`, because it holds the project's own layer
   of the image, its own settings and its own additions to `devcontainer.json`.
 - The home `settings.json` is merged on every run: template keys win, and the
@@ -158,9 +158,12 @@ add a mount, because mounts are attached when the container is created, not
 when the image is built. Editing `.devcontainer/devcontainer.json` by hand does
 not last, because `--reset` replaces it.
 
-`.devcontainer/project-specific/devcontainer.json` is the project's overlay on
+`.devcontainer/project-specific/devcontainer.overlay.json` is the project's overlay on
 the template's `devcontainer.json`. `init.sh` seeds it as an empty object, `{}`,
-and never overwrites it. It holds only what the project adds or changes:
+and never overwrites it. It is not named `devcontainer.json`, because the dev
+container tools take a `.devcontainer/<folder>/devcontainer.json` for a second
+configuration and offer it as one. It holds only what the project adds or
+changes:
 
 ```json
 {

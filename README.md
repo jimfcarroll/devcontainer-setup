@@ -49,6 +49,9 @@ skills in `project_dot_claude/skills/` and a `docs/invariants.md`.
 `FIREWALL_ALLOWED_DOMAINS` and `FIREWALL_ALLOW_ALL`. A project adds to them in
 `.devcontainer/project-specific/conf.sh`; see
 [Opening the firewall for one project](#opening-the-firewall-for-one-project).
+A project adds to `devcontainer.json` in
+`.devcontainer/project-specific/devcontainer.json`; see
+[Adding to devcontainer.json for one project](#adding-to-devcontainerjson-for-one-project).
 
 `home_dot_claude/` carries the global `CLAUDE.md`, `settings.json`, the
 `memory-gate.py` hook that turns auto-memory writes into a permission prompt,
@@ -72,11 +75,14 @@ who owns them.
   a change made only in the project is lost on the next run.
 - `devcontainer.json` and each of the template's project skills are seeded when
   missing and replaced only by `--reset`, which replaces a skill's whole
-  directory. A skill the project added itself is never touched.
-- `.devcontainer/project-specific/`, which holds a `Dockerfile` and a `conf.sh`,
-  is seeded file by file when missing and never overwritten, not even by
-  `--reset`, because it holds the project's own layer of the image and its own
-  settings.
+  directory. A skill the project added itself is never touched. A project that
+  has put anything in its `devcontainer.json` overlay is the exception for
+  `devcontainer.json`: there the file is generated on every run; see
+  [Adding to devcontainer.json for one project](#adding-to-devcontainerjson-for-one-project).
+- `.devcontainer/project-specific/`, which holds a `Dockerfile`, a `conf.sh` and
+  a `devcontainer.json` overlay, is seeded file by file when missing and never
+  overwritten, not even by `--reset`, because it holds the project's own layer
+  of the image, its own settings and its own additions to `devcontainer.json`.
 - The home `settings.json` is merged on every run: template keys win, and the
   choices Claude Code writes itself, such as model and effort, survive. The
   project copy is seeded when missing and merged on `--reset`.
@@ -143,6 +149,62 @@ It reads only the copies baked into the image as root: the template's from the
 base image, and the project's from the last step of `project-specific/Dockerfile`.
 Each file must be owned by root and writable by no one else, or the firewall
 refuses it. Keep both files to plain assignments, because they are sourced.
+
+### Adding to devcontainer.json for one project
+
+Some of what a project needs can only be said in `devcontainer.json`: a mount, a
+VS Code extension, a `runArgs` entry, a host-side command. A Dockerfile cannot
+add a mount, because mounts are attached when the container is created, not
+when the image is built. Editing `.devcontainer/devcontainer.json` by hand does
+not last, because `--reset` replaces it.
+
+`.devcontainer/project-specific/devcontainer.json` is the project's overlay on
+the template's `devcontainer.json`. `init.sh` seeds it as an empty object, `{}`,
+and never overwrites it. It holds only what the project adds or changes:
+
+```json
+{
+  "mounts": [
+    "source=/run/user/1000/pulse,target=/run/user/1000/pulse,type=bind,readonly"
+  ],
+  "customizations": {
+    "vscode": {
+      "extensions": ["jetbrains.kotlin-server"]
+    }
+  }
+}
+```
+
+Once the overlay holds anything, `init.sh` generates `devcontainer.json` on
+every run, `--reset` included, as the template's copy with the overlay laid over
+it. From then on a hand edit to the generated file is lost on the next run, so
+change the overlay and re-run `init.sh`, then rebuild the container. While the
+overlay is still `{}`, the older rule applies, and `devcontainer.json` is seeded
+when missing and replaced only by `--reset`.
+
+The two files are combined by type:
+
+- An object over an object is merged key by key, by these same rules.
+- An array over an array has the overlay's entries appended, and an entry the
+  template already has is skipped. So `mounts`, `runArgs` and the extension list
+  grow.
+- A lifecycle command, such as `initializeCommand` or `postCreateCommand`, is
+  replaced whole, even when both sides are arrays. An array there is one
+  command's argument list, not a list of commands. Replacing
+  `initializeCommand` or `postCreateCommand` drops the template's own, so a
+  replacement has to run what the template's ran, and `init.sh` warns when the
+  result no longer builds on the shared base image.
+- Anything else takes the overlay's value, which is how a project changes one
+  of the template's VS Code settings.
+
+The overlay must be strict JSON, with no comments and no trailing commas, even
+though `devcontainer.json` itself allows both. `init.sh` stops with an error,
+and leaves the existing `devcontainer.json` as it was, when it cannot read the
+overlay.
+
+Prefer what needs no overlay. A directory the project wants to keep across
+rebuilds can live in the workspace, which is already mounted, and an
+environment variable can be an `ENV` in `project-specific/Dockerfile`.
 
 ### Changing the base image
 

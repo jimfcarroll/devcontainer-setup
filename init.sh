@@ -52,6 +52,84 @@ with open(live, "w") as fh:
 PY
 }
 
+# overlay_devcontainer_json TEMPLATE OVERLAY OUT
+# Writes OUT as the template's devcontainer.json with the project's overlay laid
+# over it. The overlay is .devcontainer/project-specific/devcontainer.json, and
+# it holds only what the project adds or changes. The values are combined by
+# type:
+#   - An object over an object is merged key by key, by these same rules.
+#   - An array over an array has the overlay's entries appended, and an entry
+#     the template already has is skipped. So "mounts", "runArgs" and the
+#     extension list grow, and a second run adds nothing twice.
+#   - A lifecycle command is replaced whole, even when both sides are arrays.
+#     An array there is one command's argument list, and appending to it would
+#     build a different command, not add a second one.
+#   - Anything else takes the overlay's value.
+#
+# The overlay is read with Python's json module, so it must be strict JSON, with
+# no comments and no trailing commas, although devcontainer.json itself allows
+# both. The template's copy is kept strict for the same reason.
+#
+# Exit status: 0 when OUT was written, 3 when the overlay is an empty object and
+# nothing was written, and 1 when the overlay cannot be used. OUT is written to
+# a temporary file and renamed, so a failure leaves the existing file as it was.
+overlay_devcontainer_json() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import json, os, sys
+
+tpl_path, overlay_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+
+LIFECYCLE = {
+    "initializeCommand", "onCreateCommand", "updateContentCommand",
+    "postCreateCommand", "postStartCommand", "postAttachCommand",
+}
+
+def fail(message):
+    print(f"ERROR: {overlay_path}: {message}", file=sys.stderr)
+    sys.exit(1)
+
+try:
+    with open(overlay_path) as fh:
+        overlay = json.load(fh)
+except json.JSONDecodeError as exc:
+    fail(f"not valid JSON ({exc}). It must be strict JSON, with no comments "
+         "and no trailing commas.")
+except OSError as exc:
+    fail(str(exc))
+
+if not isinstance(overlay, dict):
+    fail("the top level must be a JSON object.")
+if not overlay:
+    sys.exit(3)
+
+with open(tpl_path) as fh:
+    template = json.load(fh)
+
+def combine(base, over, key=None):
+    if key in LIFECYCLE:
+        return over
+    if isinstance(base, dict) and isinstance(over, dict):
+        merged = dict(base)
+        for name, value in over.items():
+            merged[name] = combine(base[name], value, name) if name in base else value
+        return merged
+    if isinstance(base, list) and isinstance(over, list):
+        merged = list(base)
+        for item in over:
+            if item not in merged:
+                merged.append(item)
+        return merged
+    return over
+
+result = combine(template, overlay)
+tmp_path = out_path + ".tmp"
+with open(tmp_path, "w") as fh:
+    json.dump(result, fh, indent=2)
+    fh.write("\n")
+os.replace(tmp_path, out_path)
+PY
+}
+
 # run_jcm_install
 # Hands jCodeMunch ownership of its MCP registration, its default hooks and the
 # agent skill. The template deliberately does NOT pin copies of these -- a
@@ -166,9 +244,11 @@ chmod +x "$DEVCONTAINER/ensure-base-image.sh"
 # own packages, files and settings, and a reset that restored the template's
 # bare copy would silently drop them. conf.sh is always seeded, even beside an
 # existing Dockerfile, because the seeded Dockerfile copies it and a COPY of a
-# missing file fails the build.
+# missing file fails the build. devcontainer.json there is the project's overlay
+# on the template's devcontainer.json; it is seeded as an empty object, and the
+# step that writes .devcontainer/devcontainer.json below reads it.
 mkdir -p "$DEVCONTAINER/project-specific"
-for seed in Dockerfile conf.sh; do
+for seed in Dockerfile conf.sh devcontainer.json; do
   if [[ ! -e "$DEVCONTAINER/project-specific/$seed" ]]; then
     echo "  Seeding .devcontainer/project-specific/$seed..."
     cp "$SCRIPT_DIR/dot_devcontainer/project-specific/$seed" "$DEVCONTAINER/project-specific/"
@@ -204,15 +284,54 @@ rm -rf "$DEVCONTAINER/firewall-deferred"
 cp -r "$SCRIPT_DIR/dot_devcontainer/firewall-deferred" "$DEVCONTAINER/"
 chmod +x "$DEVCONTAINER/firewall-deferred/install.sh" "$DEVCONTAINER/firewall-deferred/launch.sh"
 
-if should_seed "$DEVCONTAINER/devcontainer.json"; then
-  cp "$SCRIPT_DIR/dot_devcontainer/devcontainer.json" "$DEVCONTAINER/"
-fi
+# devcontainer.json, written one of two ways.
+#
+# A project whose overlay, project-specific/devcontainer.json, holds anything
+# has its devcontainer.json generated on EVERY run: the template's copy with the
+# overlay laid over it. The overlay is where that project's mounts, extensions
+# and settings live, so the generated file is never edited by hand, and a newer
+# template reaches it on a plain run the same way it reaches the scripts above.
+# This is what lets a project's additions survive --reset, which the overlay
+# itself is never touched by.
+#
+# A project whose overlay is still the empty object keeps the older rule: the
+# template's copy is seeded when the file is missing and replaced only by
+# --reset. That leaves a devcontainer.json that was edited by hand before the
+# overlay existed alone until its project moves the edits into the overlay.
+#
+# An overlay that cannot be read stops the run here, before the checks below
+# report on a file that was not rewritten. DCJ_RESTORE is how those checks tell
+# the reader to get a piece of the template's copy back, which differs between
+# the two ways.
+overlay_rc=0
+overlay_devcontainer_json \
+  "$SCRIPT_DIR/dot_devcontainer/devcontainer.json" \
+  "$DEVCONTAINER/project-specific/devcontainer.json" \
+  "$DEVCONTAINER/devcontainer.json" || overlay_rc=$?
+case "$overlay_rc" in
+  0)
+    echo "  Wrote devcontainer.json from the template and project-specific/devcontainer.json."
+    DCJ_RESTORE="take the key that replaces it out of project-specific/devcontainer.json"
+    ;;
+  3)
+    if should_seed "$DEVCONTAINER/devcontainer.json"; then
+      cp "$SCRIPT_DIR/dot_devcontainer/devcontainer.json" "$DEVCONTAINER/"
+    fi
+    DCJ_RESTORE="re-run with --reset to take the template's copy"
+    ;;
+  *)
+    echo "ERROR: devcontainer.json was not written. Fix the overlay and run init.sh again." >&2
+    exit 1
+    ;;
+esac
 
 if [[ "$RESET" -eq 1 ]] && [[ -e "$DEVCONTAINER"/devcontainer-lock.json ]]; then
     rm "$DEVCONTAINER"/devcontainer-lock.json
 fi
 
-# devcontainer.json is seeded only when missing (or on --reset), so an existing
+# Without an overlay, devcontainer.json is seeded only when missing (or on
+# --reset), and with one the overlay can replace any part of the template's
+# copy, a lifecycle command included. Either way an existing
 # project keeps its own -- and would then carry the watcher's files without ever
 # registering the Feature that installs and starts them. That is worse than not
 # copying them: post-create.sh no longer installs jcodemunch-mcp itself, because
@@ -222,7 +341,7 @@ if ! grep -q "jcodemunch-watch" "$DEVCONTAINER/devcontainer.json"; then
   echo "  WARNING: $DEVCONTAINER/devcontainer.json does not register the" >&2
   echo "           jcodemunch-watch Feature. Add this to its \"features\" block:" >&2
   echo "               \"./jcodemunch-watch\": {}" >&2
-  echo "           or re-run with --reset to take the template's copy." >&2
+  echo "           or $DCJ_RESTORE." >&2
   echo "           Until then jcodemunch-mcp is not installed and the index" >&2
   echo "           updates on Edit/Write only, so it WILL drift." >&2
 fi
@@ -241,9 +360,8 @@ if ! grep -q "ensure-base-image.sh" "$DEVCONTAINER/devcontainer.json" \
   echo "  WARNING: $DEVCONTAINER/devcontainer.json does not build on the shared" >&2
   echo "           base image. Give it the template's \"initializeCommand\", which" >&2
   echo "           runs ensure-base-image.sh, and its \"build\" block, which builds" >&2
-  echo "           project-specific/Dockerfile, or re-run with --reset to take the" >&2
-  echo "           template's copy. Until then project-specific/ never reaches" >&2
-  echo "           the image." >&2
+  echo "           project-specific/Dockerfile, or $DCJ_RESTORE." >&2
+  echo "           Until then project-specific/ never reaches the image." >&2
 fi
 # A project-specific/Dockerfile seeded before conf.sh existed never copies it into
 # the image, and the firewall reads only that baked copy, so the project's

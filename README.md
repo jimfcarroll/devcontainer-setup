@@ -139,6 +139,27 @@ template's list:
 FIREWALL_ALLOWED_DOMAINS+=("repo.maven.apache.org" "repo1.maven.org")
 ```
 
+Each host is resolved to its addresses once, when the rules are applied. That
+fails for a service such as Google's, which answers each lookup from a
+different address, so the address a client later connects to is rarely one the
+firewall saved. For such a service, append IPv4 CIDR ranges to
+`FIREWALL_ADDRESS_RANGES` instead. A value that is not an IPv4 CIDR range is
+skipped with a warning.
+
+```bash
+FIREWALL_ADDRESS_RANGES+=("142.250.0.0/15")
+```
+
+The file is sourced as root before any rule is flushed, so it can fill the list
+from a published source when the rules are applied. Write the fetch as its own
+assignment with `curl -f`, so that a failed fetch stops the firewall and leaves
+the existing rules in place.
+
+```bash
+GOOGLE_IP_RANGES_JSON="$(curl -fsS --max-time 20 https://www.gstatic.com/ipranges/goog.json)"
+FIREWALL_ADDRESS_RANGES+=($(jq -r '.prefixes[].ipv4Prefix // empty' <<<"$GOOGLE_IP_RANGES_JSON"))
+```
+
 To lift the firewall entirely, set `FIREWALL_ALLOW_ALL=true`.
 
 Then rebuild the container. A plain restart, or running

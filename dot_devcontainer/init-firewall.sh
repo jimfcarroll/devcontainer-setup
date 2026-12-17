@@ -170,6 +170,7 @@ if ! safe_to_source "$TEMPLATE_CONF"; then
     exit 1
 fi
 FIREWALL_ALLOWED_DOMAINS=()
+FIREWALL_ADDRESS_RANGES=()
 FIREWALL_ALLOW_ALL=false
 echo "Reading the template's settings from $TEMPLATE_CONF"
 # shellcheck source=/dev/null
@@ -291,6 +292,20 @@ for domain in "${FIREWALL_ALLOWED_DOMAINS[@]}"; do
         echo "Adding $ip for $domain"
         ipset add allowed-domains "$ip" 2>/dev/null || echo "WARNING: Could not add $ip (may be duplicate)"
     done < <(echo "$ips")
+done
+
+# Add the address ranges from the settings. They are for services that answer
+# each DNS lookup from a different address, so that the addresses resolved above
+# are not the ones a client later connects to. A value that is not an IPv4 CIDR
+# range is skipped, so a typo leaves the firewall narrower rather than wider.
+CIDR_RE='^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+for range in "${FIREWALL_ADDRESS_RANGES[@]}"; do
+    if [[ ! "$range" =~ $CIDR_RE ]]; then
+        echo "WARNING: Skipping \"$range\" in FIREWALL_ADDRESS_RANGES: it is not an IPv4 CIDR range"
+        continue
+    fi
+    echo "Adding range $range"
+    ipset add allowed-domains "$range" 2>/dev/null || echo "WARNING: Could not add $range (may be duplicate)"
 done
 
 # Get host IP from default route

@@ -68,8 +68,17 @@ invariants (G1 to G3) that every session loads.
 init.sh [--reset] [--reset-memory] [--reset-tech-stacks] [--STACK ...] TARGET_PROJECT_DIR
 ```
 
+It needs bash and either `jq` or `python3` on the machine it runs on, which
+write its JSON files. It uses `jq` when both are installed, and it stops before
+writing anything when neither is. The two versions of the JSON steps are
+`funcs_jq.sh` and `funcs_python.sh`, and they must be kept alike. `--help`
+needs neither tool.
+
 `init.sh --help` lists the tech stacks the template offers, each as a flag such
-as `--kotlin`; see [Tech stacks](#tech-stacks).
+as `--kotlin`. Beside each stack it shows every stack that stack implies, marks
+the build tools, and names the build tool a language stack defaults to, as in
+`--kotlin  (implies --jvm; defaults to --gradle)`. See
+[Tech stacks](#tech-stacks).
 
 Run it from the host before the first container build, and again from inside
 the container after pulling a newer template. Which files it touches depends on

@@ -8,6 +8,11 @@ set -euo pipefail
 #   --reset-memory       also wipe auto memory (destructive)
 #   --reset-tech-stacks  replace the project's tech stacks; needs --reset
 #   --STACK              add the tech stack in stacks/STACK, such as --kotlin
+#   --help               list the tech stacks, each with the stacks it implies,
+#                        whether it is a build tool, and its default build tool
+#
+# It needs bash and either jq or python3, which write its JSON files. jq is used
+# when both are installed. --help needs neither.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STACKS_SRC="$SCRIPT_DIR/stacks"
@@ -20,8 +25,75 @@ TARGET=""
 usage() {
   echo "Usage: init.sh [--reset] [--reset-memory] [--reset-tech-stacks] [--STACK ...] TARGET_DIR"
   echo "Tech stacks:"
+  describe_stacks
+}
+
+# file_lines PATH
+# Prints the lines of PATH with the blanks and the # comments left out, and the
+# spaces around each line trimmed. A missing file prints nothing.
+file_lines() {
+  local line
+  [[ -f "$1" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    echo "$line"
+  done < "$1"
+}
+
+# stack_file_lines STACK FILE
+# Prints the lines of stacks/STACK/FILE, as file_lines does.
+stack_file_lines() {
+  file_lines "$STACKS_SRC/$1/$2"
+}
+
+# implied_stacks STACK
+# Prints every stack that STACK's requires files reach, not only the direct
+# ones, once each and sorted.
+implied_stacks() {
+  local found=" " pending next name
+  pending="$(stack_file_lines "$1" requires)"
+  while [[ -n "$pending" ]]; do
+    next=""
+    for name in $pending; do
+      [[ "$found" == *" $name "* ]] && continue
+      found="$found$name "
+      next="$next $(stack_file_lines "$name" requires)"
+    done
+    pending="${next//[[:space:]]/ }"
+    pending="${pending#"${pending%%[! ]*}"}"
+  done
+  for name in $found; do echo "$name"; done | LC_ALL=C sort
+}
+
+# describe_stacks
+# Prints one line per tech stack in stacks/, naming the stacks it implies,
+# whether it is a build tool, and its default build tool. It reads the same
+# requires, build-tool and default-build-tool files that resolve_stacks reads
+# further down. It is plain bash, because --help runs on the host, where only
+# bash can be counted on.
+describe_stacks() {
+  local dir name width=0 notes implied defaults
   for dir in "$STACKS_SRC"/*/; do
-    [[ -d "$dir" ]] && echo "  --$(basename "$dir")"
+    name="$(basename "$dir")"
+    (( ${#name} + 2 > width )) && width=$(( ${#name} + 2 ))
+  done
+  for dir in "$STACKS_SRC"/*/; do
+    name="$(basename "$dir")"
+    notes=""
+    implied="$(implied_stacks "$name" | sed 's/^/--/' | paste -sd, - | sed 's/,/, /g')"
+    [[ -n "$implied" ]] && notes="implies $implied"
+    if [[ -n "$(stack_file_lines "$name" build-tool)" ]]; then
+      notes="${notes:+$notes; }build tool"
+    fi
+    defaults="$(stack_file_lines "$name" default-build-tool | sed 's/^/--/' | paste -sd, - | sed 's/,/, /g')"
+    [[ -n "$defaults" ]] && notes="${notes:+$notes; }defaults to $defaults"
+    if [[ -n "$notes" ]]; then
+      printf '  %-*s  (%s)\n' "$width" "--$name" "$notes"
+    else
+      printf '  %s\n' "--$name"
+    fi
   done
 }
 
@@ -55,6 +127,22 @@ done
 [[ -d "$TARGET" ]] || { echo "ERROR: $TARGET is not a directory"; exit 1; }
 TARGET="$(cd "$TARGET" && pwd)"
 
+# The JSON steps, merge_json and overlay_devcontainer_json, come from one of two
+# files that define them alike: funcs_jq.sh when jq is installed, and otherwise
+# funcs_python.sh when python3 is. With neither, the run stops here, before it
+# has written anything.
+if command -v jq >/dev/null 2>&1; then
+  echo "Using jq for JSON."
+  source "$SCRIPT_DIR/funcs_jq.sh"
+elif command -v python3 >/dev/null 2>&1; then
+  echo "Using python3 for JSON."
+  source "$SCRIPT_DIR/funcs_python.sh"
+else
+  echo "ERROR: init.sh needs jq or python3 to write its JSON files, and neither is" >&2
+  echo "       installed. Install one of them; jq is used when both are present." >&2
+  exit 1
+fi
+
 DEVCONTAINER="$TARGET/.devcontainer"
 STACK_LIST="$DEVCONTAINER/project-specific/tech-stacks"
 
@@ -76,110 +164,6 @@ HOME_CLAUDE="$STATE/claude/.claude"
 PROJ_CLAUDE="$TARGET/.claude"
 
 should_seed() { [[ $RESET -eq 1 ]] || [[ ! -f "$1" ]]; }
-
-# merge_json TEMPLATE LIVE
-# Template keys win; keys the template does not declare are preserved. That is
-# what keeps user preferences (effortLevel, theme) across a --reset while the
-# template still owns hooks, permissions, statusLine, and model.
-merge_json() {
-  python3 - "$1" "$2" <<'PY'
-import json, sys
-tpl, live = sys.argv[1], sys.argv[2]
-template = json.load(open(tpl))
-try:
-    merged = json.load(open(live))
-except Exception:
-    merged = {}
-merged.update(template)
-with open(live, "w") as fh:
-    json.dump(merged, fh, indent=2)
-    fh.write("\n")
-PY
-}
-
-# overlay_devcontainer_json TEMPLATE OUT OVERLAY...
-# Writes OUT as the template's devcontainer.json with each overlay laid over it
-# in turn: first each tech stack's devcontainer.<stack>.overlay.json, in stack
-# order, and last the project's own
-# .devcontainer/project-specific/devcontainer.overlay.json, which holds only
-# what the project adds or changes. The values are combined by type:
-#   - An object over an object is merged key by key, by these same rules.
-#   - An array over an array has the overlay's entries appended, and an entry
-#     the template already has is skipped. So "mounts", "runArgs" and the
-#     extension list grow, and a second run adds nothing twice.
-#   - A lifecycle command is replaced whole, even when both sides are arrays.
-#     An array there is one command's argument list, and appending to it would
-#     build a different command, not add a second one.
-#   - Anything else takes the overlay's value.
-#
-# The overlay is read with Python's json module, so it must be strict JSON, with
-# no comments and no trailing commas, although devcontainer.json itself allows
-# both. The template's copy is kept strict for the same reason.
-#
-# Exit status: 0 when OUT was written, 3 when every overlay is an empty object and
-# nothing was written, and 1 when an overlay cannot be used. OUT is written to
-# a temporary file and renamed, so a failure leaves the existing file as it was.
-overlay_devcontainer_json() {
-  python3 - "$@" <<'PY'
-import json, os, sys
-
-tpl_path, out_path, overlay_paths = sys.argv[1], sys.argv[2], sys.argv[3:]
-
-LIFECYCLE = {
-    "initializeCommand", "onCreateCommand", "updateContentCommand",
-    "postCreateCommand", "postStartCommand", "postAttachCommand",
-}
-
-def fail(overlay_path, message):
-    print(f"ERROR: {overlay_path}: {message}", file=sys.stderr)
-    sys.exit(1)
-
-def read_overlay(overlay_path):
-    try:
-        with open(overlay_path) as fh:
-            overlay = json.load(fh)
-    except json.JSONDecodeError as exc:
-        fail(overlay_path, f"not valid JSON ({exc}). It must be strict JSON, with "
-             "no comments and no trailing commas.")
-    except OSError as exc:
-        fail(overlay_path, str(exc))
-    if not isinstance(overlay, dict):
-        fail(overlay_path, "the top level must be a JSON object.")
-    return overlay
-
-overlays = [read_overlay(path) for path in overlay_paths]
-if not any(overlays):
-    sys.exit(3)
-
-with open(tpl_path) as fh:
-    template = json.load(fh)
-
-def combine(base, over, key=None):
-    if key in LIFECYCLE:
-        return over
-    if isinstance(base, dict) and isinstance(over, dict):
-        merged = dict(base)
-        for name, value in over.items():
-            merged[name] = combine(base[name], value, name) if name in base else value
-        return merged
-    if isinstance(base, list) and isinstance(over, list):
-        merged = list(base)
-        for item in over:
-            if item not in merged:
-                merged.append(item)
-        return merged
-    return over
-
-result = template
-for overlay in overlays:
-    result = combine(result, overlay)
-tmp_path = out_path + ".tmp"
-with open(tmp_path, "w") as fh:
-    json.dump(result, fh, indent=2)
-    fh.write("\n")
-os.replace(tmp_path, out_path)
-PY
-}
 
 # run_jcm_install
 # Hands jCodeMunch ownership of its MCP registration, its default hooks and the
@@ -348,64 +332,92 @@ fi
 # is gradle. A build tool that is asked for, or that a stack requires, as
 # android requires gradle, overrides every default, and more than one may be
 # asked for.
+# stack_closure ORIGIN NAME...
+# Prints each NAME and every stack its requires files reach, once each and
+# sorted. ORIGIN is where the names came from, for the error a name the
+# template does not have stops it with.
+stack_closure() {
+  local origin="$1" found=" " name last line
+  shift
+  local pending=("$@")
+  while [[ ${#pending[@]} -gt 0 ]]; do
+    last=$(( ${#pending[@]} - 1 ))
+    name="${pending[$last]}"
+    unset "pending[$last]"
+    [[ "$found" == *" $name "* ]] && continue
+    if [[ ! -d "$STACKS_SRC/$name" ]]; then
+      echo "ERROR: $origin names the tech stack $name, which the template does not have." >&2
+      return 1
+    fi
+    found="$found$name "
+    while IFS= read -r line; do
+      pending+=("$line")
+    done < <(stack_file_lines "$name" requires)
+  done
+  for name in $found; do echo "$name"; done | LC_ALL=C sort
+}
+
 resolve_stacks() {
-  python3 - "$STACKS_SRC" "$STACK_LIST" <<'PY'
-import os, sys
+  local wanted=() needed=() order=() line name tool rank closure
+  local chosen="" chosen_rank="" has_tool=0 done=" " ready remaining ok req
+  while IFS= read -r line; do
+    wanted+=("$line")
+  done < <(file_lines "$STACK_LIST")
+  closure="$(stack_closure "$STACK_LIST" ${wanted[@]+"${wanted[@]}"})" || return 1
+  needed=($closure)
 
-src, list_path = sys.argv[1], sys.argv[2]
+  for name in ${needed[@]+"${needed[@]}"}; do
+    [[ -n "$(stack_file_lines "$name" build-tool)" ]] && has_tool=1
+  done
+  if [[ $has_tool -eq 0 ]]; then
+    for name in ${needed[@]+"${needed[@]}"}; do
+      while IFS= read -r tool; do
+        rank=""
+        [[ -d "$STACKS_SRC/$tool" ]] && rank="$(stack_file_lines "$tool" build-tool | head -n 1)"
+        if [[ -z "$rank" ]]; then
+          echo "ERROR: the tech stack $name names $tool as its default build tool, which is not a build tool stack." >&2
+          return 1
+        fi
+        if [[ -z "$chosen" ]] || (( rank < chosen_rank )) \
+           || { (( rank == chosen_rank )) && [[ "$tool" < "$chosen" ]]; }; then
+          chosen="$tool"
+          chosen_rank="$rank"
+        fi
+      done < <(stack_file_lines "$name" default-build-tool)
+    done
+    if [[ -n "$chosen" ]]; then
+      closure="$(stack_closure "$STACK_LIST" ${wanted[@]+"${wanted[@]}"} "$chosen")" || return 1
+      needed=($closure)
+    fi
+  fi
 
-def fail(message):
-    print(f"ERROR: {message}", file=sys.stderr)
-    sys.exit(1)
-
-def lines(path):
-    if not os.path.isfile(path):
-        return []
-    with open(path) as fh:
-        return [line.strip() for line in fh if line.strip() and not line.startswith("#")]
-
-def requires(name):
-    return lines(os.path.join(src, name, "requires"))
-
-def build_tool_rank(name):
-    rank = lines(os.path.join(src, name, "build-tool"))
-    return int(rank[0]) if rank else None
-
-def closure(names, origin):
-    needed, pending = set(), list(names)
-    while pending:
-        name = pending.pop()
-        if name in needed:
-            continue
-        if not os.path.isdir(os.path.join(src, name)):
-            fail(f"{origin} names the tech stack {name}, which the template does not have.")
-        needed.add(name)
-        pending.extend(requires(name))
-    return needed
-
-wanted = lines(list_path)
-needed = closure(wanted, list_path)
-
-if not any(build_tool_rank(name) is not None for name in needed):
-    defaults = set()
-    for name in needed:
-        for tool in lines(os.path.join(src, name, "default-build-tool")):
-            if not os.path.isdir(os.path.join(src, tool)) or build_tool_rank(tool) is None:
-                fail(f"the tech stack {name} names {tool} as its default build tool, which is not a build tool stack.")
-            defaults.add(tool)
-    if defaults:
-        chosen = min(defaults, key=lambda tool: (build_tool_rank(tool), tool))
-        needed = closure(wanted + [chosen], list_path)
-
-order, done = [], set()
-while len(order) < len(needed):
-    ready = sorted(n for n in needed - done if set(requires(n)) <= done)
-    if not ready:
-        fail("the template's tech stacks require each other in a loop: " + ", ".join(sorted(needed - done)))
-    order.append(ready[0])
-    done.add(ready[0])
-print("\n".join(order))
-PY
+  # Each pass takes the first stack, alphabetically, whose required stacks are
+  # all placed already.
+  while [[ ${#order[@]} -lt ${#needed[@]} ]]; do
+    ready=""
+    for name in "${needed[@]}"; do
+      [[ "$done" == *" $name "* ]] && continue
+      ok=1
+      while IFS= read -r req; do
+        [[ "$done" == *" $req "* ]] || { ok=0; break; }
+      done < <(stack_file_lines "$name" requires)
+      if [[ $ok -eq 1 ]]; then
+        ready="$name"
+        break
+      fi
+    done
+    if [[ -z "$ready" ]]; then
+      remaining=""
+      for name in "${needed[@]}"; do
+        [[ "$done" == *" $name "* ]] || remaining="${remaining:+$remaining, }$name"
+      done
+      echo "ERROR: the template's tech stacks require each other in a loop: $remaining" >&2
+      return 1
+    fi
+    order+=("$ready")
+    done="$done$ready "
+  done
+  [[ ${#order[@]} -eq 0 ]] || printf '%s\n' "${order[@]}"
 }
 RESOLVED_STACKS=()
 resolved="$(resolve_stacks)" || exit 1

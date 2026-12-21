@@ -1,0 +1,5 @@
+{
+  "mounts": [
+    "source=/run/user/1000/pulse,target=/run/user/1000/pulse,type=bind,readonly"
+  ]
+}

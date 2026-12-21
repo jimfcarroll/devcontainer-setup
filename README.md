@@ -29,9 +29,12 @@ skills in `project_dot_claude/skills/` and a `docs/invariants.md`.
   `.gitignore`.
 - `post-create.sh` builds a `.venv` from `requirements.txt` or `pyproject.toml`
   when either exists.
-- The image has two layers. The template's `Dockerfile` is a base image that
-  every project on the same template version shares, and each project adds its
-  own layer in `.devcontainer/project-specific/Dockerfile`. See
+- The image has two layers, or three with tech stacks. The template's
+  `Dockerfile` is a base image that every project on the same template version
+  shares. A project's tech stacks, such as Kotlin or Android, are built into a
+  stacks image that every project with the same stacks shares; see
+  [Tech stacks](#tech-stacks). Each project then adds its own layer in
+  `.devcontainer/project-specific/Dockerfile`; see
   [Extending the image for one project](#extending-the-image-for-one-project).
 
 ## Layout
@@ -43,6 +46,7 @@ skills in `project_dot_claude/skills/` and a `docs/invariants.md`.
 | `project_dot_claude/` | `<project>/.claude/` |
 | `project_docs/` | `<project>/docs/` |
 | `conf.sh` | `<project>/.devcontainer/conf.sh` |
+| `stacks/` | The project's chosen stacks, combined into `<project>/.devcontainer/stacks/` |
 
 `conf.sh` holds the template's settings as bash assignments. They are
 `BASE_IMAGE_VERSION`, the version of the shared base image, and the firewall's
@@ -61,8 +65,11 @@ invariants (G1 to G3) that every session loads.
 ## Usage
 
 ```
-init.sh [--reset] [--reset-memory] TARGET_PROJECT_DIR
+init.sh [--reset] [--reset-memory] [--reset-tech-stacks] [--STACK ...] TARGET_PROJECT_DIR
 ```
+
+`init.sh --help` lists the tech stacks the template offers, each as a flag such
+as `--kotlin`; see [Tech stacks](#tech-stacks).
 
 Run it from the host before the first container build, and again from inside
 the container after pulling a newer template. Which files it touches depends on
@@ -76,9 +83,11 @@ who owns them.
 - `devcontainer.json` and each of the template's project skills are seeded when
   missing and replaced only by `--reset`, which replaces a skill's whole
   directory. A skill the project added itself is never touched. A project that
-  has put anything in its overlay, `devcontainer.overlay.json`, is the exception for
-  `devcontainer.json`: there the file is generated on every run; see
-  [Adding to devcontainer.json for one project](#adding-to-devcontainerjson-for-one-project).
+  has put anything in its overlay, `devcontainer.overlay.json`, or whose tech
+  stacks add to `devcontainer.json`, is the exception for `devcontainer.json`:
+  there the file is generated on every run; see
+  [Adding to devcontainer.json for one project](#adding-to-devcontainerjson-for-one-project)
+  and [Tech stacks](#tech-stacks).
 - `.devcontainer/project-specific/`, which holds a `Dockerfile`, a `conf.sh` and
   a `devcontainer.overlay.json`, is seeded file by file when missing and never
   overwritten, not even by `--reset`, because it holds the project's own layer
@@ -91,6 +100,9 @@ who owns them.
   rules are `rules/invariants.md`.
 - `--reset-memory` wipes Claude's auto-memory under `~/.claude/projects/*/memory`.
   It does not imply `--reset`.
+- `.devcontainer/stacks/` is generated from the project's tech stacks on every
+  run, and `project-specific/tech-stacks`, the list of those stacks, survives
+  `--reset`; see [Tech stacks](#tech-stacks).
 
 When `jcodemunch-mcp` is on `PATH`, which is only the case inside a container,
 `init.sh` also re-runs its installer so its hooks, skill and MCP registration
@@ -100,6 +112,96 @@ skipped, and `post-create.sh` does it at container creation.
 The scripts carry their reasoning in comments. Read them before changing the
 startup order, the firewall mode or where the watcher is launched; each has
 been wrong before in a way that was measured and written down there.
+
+## Tech stacks
+
+A tech stack sets a project up for a language or a kind of program, such as
+Kotlin, a desktop GUI or Android. Each directory in the template's `stacks/` is
+one stack, and its name is the flag that asks for it.
+
+| Flag | What it adds |
+|---|---|
+| `--jvm` | Eclipse Temurin's JDK 21, `JAVA_HOME`, and Maven Central in the firewall |
+| `--gradle` | A build tool: the JVM stack, Gradle's wrapper seeded into the project when it has none, Gradle's user home kept in the workspace, Gradle's hosts in the firewall, and Gradle's output in `.gitignore` |
+| `--maven` | A build tool: the JVM stack, Apache Maven 3.9.16 as the `mvn` command, its local repository kept in the workspace, and `target/` and `.m2/` in `.gitignore` |
+| `--java` | The JVM stack and the Java extension pack, with Maven as its default build tool |
+| `--kotlin` | The JVM stack, JetBrains' Kotlin extension, Gradle as its default build tool, and Google's IPv4 ranges in the firewall, because Compose for desktop needs AndroidX artifacts from Google's Maven repository |
+| `--gui` | The libraries a desktop window needs over VS Code's forwarded X connection, and Skia's software renderer |
+| `--audio` | Sound through the host's PulseAudio server, with ALSA pointed at it and the server's socket mounted |
+| `--android` | The Gradle stack, the Android SDK with platform 36 and build tools 36.0.0, and Google's IPv4 ranges in the firewall |
+| `--python` | Nothing, because the base image already covers Python, so that `--python` can be named beside other stacks |
+
+A stack can require others, and asking for it brings them in. `stacks/README.md`
+describes what a stack directory may hold.
+
+### Build tools
+
+Each language has a default build tool, which is added unless a build tool is
+named. Naming one overrides the default, and more than one may be named.
+
+| Flags | Build tools |
+|---|---|
+| `--java` | Maven |
+| `--java --gradle` | Gradle |
+| `--kotlin` | Gradle |
+| `--kotlin --maven` | Maven |
+| `--java --kotlin` | Gradle, because when two defaults disagree Gradle wins |
+| `--android` | Gradle, which Android requires |
+| `--android --maven` | Gradle and Maven, both |
+
+### Choosing a project's stacks
+
+A project's stacks are chosen on its first run and then kept. The list is
+`.devcontainer/project-specific/tech-stacks`, one requested stack per line, and
+it is written on the first run even when it is empty, because an empty list
+records the choice of no stacks.
+
+| Situation | Command | Result |
+|---|---|---|
+| No list of stacks yet | `init.sh --kotlin --gui DIR` | Records `kotlin` and `gui` and builds them, with no reset needed. |
+| No list of stacks yet | `init.sh DIR` | Records an empty list, which leaves a Python project. |
+| A list recorded | `init.sh DIR` | Rebuilds the recorded stacks as they are. |
+| A list recorded | `init.sh --reset DIR` | Resets the seeded files, and the recorded stacks survive. |
+| A list recorded, even an empty one | `init.sh --java DIR` | Fails, because changing the stacks needs `--reset --reset-tech-stacks`. |
+| Any | `init.sh --reset-tech-stacks DIR` | Fails, because `--reset-tech-stacks` needs `--reset`. |
+| A list recorded | `init.sh --reset --reset-tech-stacks DIR` | Resets everything and empties the list, which leaves a Python project. |
+| A list recorded | `init.sh --reset --reset-tech-stacks --kotlin --python DIR` | Resets everything and records exactly `kotlin` and `python`. |
+
+A project that already installs a language by hand in its
+`project-specific/Dockerfile` should have those steps removed before it is
+given the matching stack, or the stack's steps and its own run twice.
+
+### How stacks are built
+
+`init.sh` writes `.devcontainer/stacks/` again on every run, and nothing in it
+is edited by hand. It holds:
+
+- `Dockerfile`, the stacks' steps in a fixed order, with each stack after the
+  stacks it requires and otherwise in alphabetical order;
+- `stacks.conf`, the stacks' firewall settings, which the stacks image bakes in
+  as root and which the firewall sources after the template's `conf.sh` and
+  before the project's;
+- `devcontainer.<stack>.overlay.json` for each stack that adds to
+  `devcontainer.json`, laid over the template's copy in stack order and before
+  the project's own `devcontainer.overlay.json`;
+- `STACKS`, the stacks in that order, and any support files a stack copies into
+  the image.
+
+A stack can also seed files into the project's root, as the Gradle stack seeds
+the wrapper, Gradle 9.9.3, into a project that has no `gradlew`. A seeded file is
+copied only when it is missing, and from then on it is the project's own, so no
+later run overwrites it.
+
+`ensure-base-image.sh` builds the stacks image from that `Dockerfile` on top of
+the base image, tags it `devcontainer-stacks:<version>-<stacks>`, and points
+the project's alias at it, so that `project-specific/Dockerfile` builds on the
+stacks. `--rebuild` rebuilds it along with the base image. Each stack's
+`gitignore` lines are appended to the project's `.gitignore` when they are
+missing.
+
+A stack belongs to the template like the base image does, so bump
+`BASE_IMAGE_VERSION` in `conf.sh` whenever a stack changes, or projects keep the
+stacks image they already have.
 
 ## Extending the image for one project
 

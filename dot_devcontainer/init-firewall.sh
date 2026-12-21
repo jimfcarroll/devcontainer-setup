@@ -134,19 +134,22 @@ flock 9
 
 # --- Settings ----------------------------------------------------------------
 #
-# The allowed hosts and the allow-all switch come from two files baked into the
-# image as root: the template's conf.sh, which the base Dockerfile copies, and
-# the project's, which project-specific/Dockerfile copies as its last step. They
-# are sourced here, before anything is flushed, so a broken file stops the
-# script while the existing rules still stand.
+# The allowed hosts and the allow-all switch come from up to three files baked
+# into the image as root: the template's conf.sh, which the base Dockerfile
+# copies, the tech stacks' stacks.conf, which the stacks image copies when the
+# project has tech stacks, and the project's conf.sh, which
+# project-specific/Dockerfile copies as its last step. They are sourced here, in
+# that order, before anything is flushed, so a broken file stops the script
+# while the existing rules still stand.
 #
 # Sourcing runs whatever a file holds, and this script runs as root through a
 # sudoers rule that node may use. A file node could edit would therefore let
-# anything in the container run code as root. So both paths are fixed rather
+# anything in the container run code as root. So every path is fixed rather
 # than taken from the environment, each file and its directory must be owned by
 # root and writable by no one else, and the copies in /workspace are never read.
-# A change to either file reaches the firewall only when the image is rebuilt.
+# A change to any of them reaches the firewall only when the image is rebuilt.
 TEMPLATE_CONF=/etc/devcontainer/conf.sh
+STACKS_CONF=/etc/devcontainer/stacks.conf
 PROJECT_CONF=/etc/devcontainer/project-specific/conf.sh
 
 # Succeeds when root owns the path and neither its group nor others can write to
@@ -176,6 +179,18 @@ echo "Reading the template's settings from $TEMPLATE_CONF"
 # shellcheck source=/dev/null
 . "$TEMPLATE_CONF"
 
+# The tech stacks' settings, which the stacks image bakes in, come between the
+# template's and the project's. A project with no tech stacks has no such file.
+if [ -e "$STACKS_CONF" ] || [ -L "$STACKS_CONF" ]; then
+    if safe_to_source "$STACKS_CONF"; then
+        echo "Reading the tech stacks' settings from $STACKS_CONF"
+        # shellcheck source=/dev/null
+        . "$STACKS_CONF"
+    else
+        echo "WARNING: Ignoring $STACKS_CONF: it must be a regular file that only root can write, in a directory only root can write"
+    fi
+fi
+
 if [ -e "$PROJECT_CONF" ] || [ -L "$PROJECT_CONF" ]; then
     if safe_to_source "$PROJECT_CONF"; then
         echo "Reading the project's settings from $PROJECT_CONF"
@@ -185,6 +200,14 @@ if [ -e "$PROJECT_CONF" ] || [ -L "$PROJECT_CONF" ]; then
         echo "WARNING: Ignoring $PROJECT_CONF: it must be a regular file that only root can write, in a directory only root can write"
     fi
 fi
+
+# Two stacks, or a stack and the project, may name the same domain or range, and
+# Google's ranges alone run to hundreds. Each value is kept once, in the order it
+# was first given, so the loops below neither repeat work nor warn about
+# duplicates.
+dedupe() { awk '!seen[$0]++'; }
+mapfile -t FIREWALL_ALLOWED_DOMAINS < <(printf '%s\n' ${FIREWALL_ALLOWED_DOMAINS[@]+"${FIREWALL_ALLOWED_DOMAINS[@]}"} | sed '/^$/d' | dedupe)
+mapfile -t FIREWALL_ADDRESS_RANGES < <(printf '%s\n' ${FIREWALL_ADDRESS_RANGES[@]+"${FIREWALL_ADDRESS_RANGES[@]}"} | sed '/^$/d' | dedupe)
 
 case "$FIREWALL_ALLOW_ALL" in
     true|false) ;;

@@ -3,21 +3,51 @@ set -euo pipefail
 
 # init.sh — Initialize or reset a project's devcontainer setup.
 #
-# Usage: init.sh [--reset] [--reset-memory] TARGET_PROJECT_DIR
-#   --reset         overwrite baseline files even if they exist
-#   --reset-memory  also wipe auto memory (destructive)
+# Usage: init.sh [--reset] [--reset-memory] [--reset-tech-stacks] [--STACK ...] TARGET_PROJECT_DIR
+#   --reset              overwrite baseline files even if they exist
+#   --reset-memory       also wipe auto memory (destructive)
+#   --reset-tech-stacks  replace the project's tech stacks; needs --reset
+#   --STACK              add the tech stack in stacks/STACK, such as --kotlin
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STACKS_SRC="$SCRIPT_DIR/stacks"
 RESET=0
 RESET_MEMORY=0
+RESET_TECH_STACKS=0
+REQUESTED_STACKS=()
 TARGET=""
 
+usage() {
+  echo "Usage: init.sh [--reset] [--reset-memory] [--reset-tech-stacks] [--STACK ...] TARGET_DIR"
+  echo "Tech stacks:"
+  for dir in "$STACKS_SRC"/*/; do
+    [[ -d "$dir" ]] && echo "  --$(basename "$dir")"
+  done
+}
+
+# Every directory in stacks/ is a flag of its own name, so adding a stack needs
+# no change here. Any other option is an error rather than a target directory.
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --reset)        RESET=1; shift ;;
-    --reset-memory) RESET_MEMORY=1; shift ;;
-    -h|--help)      echo "Usage: init.sh [--reset] [--reset-memory] TARGET_DIR"; exit 0 ;;
-    *)              TARGET="$1"; shift ;;
+    --reset)             RESET=1; shift ;;
+    --reset-memory)      RESET_MEMORY=1; shift ;;
+    --reset-tech-stacks) RESET_TECH_STACKS=1; shift ;;
+    -h|--help)           usage; exit 0 ;;
+    --*)
+      stack="${1#--}"
+      if [[ "$stack" =~ ^[a-z0-9]+$ ]] && [[ -d "$STACKS_SRC/$stack" ]]; then
+        REQUESTED_STACKS+=("$stack")
+      else
+        echo "ERROR: unknown option $1. Run init.sh --help for the options and tech stacks." >&2
+        exit 1
+      fi
+      shift ;;
+    -*)
+      echo "ERROR: unknown option $1. Run init.sh --help for the options and tech stacks." >&2
+      exit 1 ;;
+    *)
+      [[ -z "$TARGET" ]] || { echo "ERROR: more than one target directory given: $TARGET and $1" >&2; exit 1; }
+      TARGET="$1"; shift ;;
   esac
 done
 
@@ -26,6 +56,21 @@ done
 TARGET="$(cd "$TARGET" && pwd)"
 
 DEVCONTAINER="$TARGET/.devcontainer"
+STACK_LIST="$DEVCONTAINER/project-specific/tech-stacks"
+
+# A project's tech stacks are chosen once. A project with no list yet takes
+# stack flags with no reset. Once the list exists, even empty, it changes only
+# with --reset --reset-tech-stacks, and --reset-tech-stacks never stands alone.
+# These checks run before anything is written, so a refused run changes nothing.
+if [[ $RESET_TECH_STACKS -eq 1 && $RESET -eq 0 ]]; then
+  echo "ERROR: --reset-tech-stacks needs --reset as well." >&2
+  exit 1
+fi
+if [[ ${#REQUESTED_STACKS[@]} -gt 0 && -f "$STACK_LIST" && $RESET_TECH_STACKS -eq 0 ]]; then
+  echo "ERROR: this project's tech stacks are already chosen in $STACK_LIST." >&2
+  echo "       To replace them, run init.sh --reset --reset-tech-stacks with the new stack flags." >&2
+  exit 1
+fi
 STATE="$TARGET/devcontainer-state"
 HOME_CLAUDE="$STATE/claude/.claude"
 PROJ_CLAUDE="$TARGET/.claude"
@@ -52,11 +97,12 @@ with open(live, "w") as fh:
 PY
 }
 
-# overlay_devcontainer_json TEMPLATE OVERLAY OUT
-# Writes OUT as the template's devcontainer.json with the project's overlay laid
-# over it. The overlay is .devcontainer/project-specific/devcontainer.overlay.json, and
-# it holds only what the project adds or changes. The values are combined by
-# type:
+# overlay_devcontainer_json TEMPLATE OUT OVERLAY...
+# Writes OUT as the template's devcontainer.json with each overlay laid over it
+# in turn: first each tech stack's devcontainer.<stack>.overlay.json, in stack
+# order, and last the project's own
+# .devcontainer/project-specific/devcontainer.overlay.json, which holds only
+# what the project adds or changes. The values are combined by type:
 #   - An object over an object is merged key by key, by these same rules.
 #   - An array over an array has the overlay's entries appended, and an entry
 #     the template already has is skipped. So "mounts", "runArgs" and the
@@ -70,36 +116,39 @@ PY
 # no comments and no trailing commas, although devcontainer.json itself allows
 # both. The template's copy is kept strict for the same reason.
 #
-# Exit status: 0 when OUT was written, 3 when the overlay is an empty object and
-# nothing was written, and 1 when the overlay cannot be used. OUT is written to
+# Exit status: 0 when OUT was written, 3 when every overlay is an empty object and
+# nothing was written, and 1 when an overlay cannot be used. OUT is written to
 # a temporary file and renamed, so a failure leaves the existing file as it was.
 overlay_devcontainer_json() {
-  python3 - "$1" "$2" "$3" <<'PY'
+  python3 - "$@" <<'PY'
 import json, os, sys
 
-tpl_path, overlay_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+tpl_path, out_path, overlay_paths = sys.argv[1], sys.argv[2], sys.argv[3:]
 
 LIFECYCLE = {
     "initializeCommand", "onCreateCommand", "updateContentCommand",
     "postCreateCommand", "postStartCommand", "postAttachCommand",
 }
 
-def fail(message):
+def fail(overlay_path, message):
     print(f"ERROR: {overlay_path}: {message}", file=sys.stderr)
     sys.exit(1)
 
-try:
-    with open(overlay_path) as fh:
-        overlay = json.load(fh)
-except json.JSONDecodeError as exc:
-    fail(f"not valid JSON ({exc}). It must be strict JSON, with no comments "
-         "and no trailing commas.")
-except OSError as exc:
-    fail(str(exc))
+def read_overlay(overlay_path):
+    try:
+        with open(overlay_path) as fh:
+            overlay = json.load(fh)
+    except json.JSONDecodeError as exc:
+        fail(overlay_path, f"not valid JSON ({exc}). It must be strict JSON, with "
+             "no comments and no trailing commas.")
+    except OSError as exc:
+        fail(overlay_path, str(exc))
+    if not isinstance(overlay, dict):
+        fail(overlay_path, "the top level must be a JSON object.")
+    return overlay
 
-if not isinstance(overlay, dict):
-    fail("the top level must be a JSON object.")
-if not overlay:
+overlays = [read_overlay(path) for path in overlay_paths]
+if not any(overlays):
     sys.exit(3)
 
 with open(tpl_path) as fh:
@@ -121,7 +170,9 @@ def combine(base, over, key=None):
         return merged
     return over
 
-result = combine(template, overlay)
+result = template
+for overlay in overlays:
+    result = combine(result, overlay)
 tmp_path = out_path + ".tmp"
 with open(tmp_path, "w") as fh:
     json.dump(result, fh, indent=2)
@@ -274,6 +325,168 @@ for seed in Dockerfile conf.sh devcontainer.overlay.json; do
   fi
 done
 
+# --- Tech stacks ---
+# The list of the project's tech stacks is project-specific/tech-stacks, one
+# requested stack per line. It is the one file in project-specific/ that init.sh
+# writes: on the project's first run, empty when no stack flag is given, and
+# again under --reset --reset-tech-stacks. The checks near the top have already
+# refused any other attempt to change it.
+if [[ ! -f "$STACK_LIST" || $RESET_TECH_STACKS -eq 1 ]]; then
+  echo "  Recording the tech stacks in project-specific/tech-stacks..."
+  printf '%s\n' ${REQUESTED_STACKS[@]+"${REQUESTED_STACKS[@]}"} | sed '/^$/d' | sort -u > "$STACK_LIST"
+fi
+
+# The requested stacks and every stack they require, in a fixed order: each
+# stack after the stacks it requires, and otherwise in alphabetical order. The
+# same set therefore always gives the same stacks image and reuses its cache.
+#
+# A build tool is a stack with a build-tool file, which holds its rank. A
+# language stack may name its default build tool in a default-build-tool file,
+# as java names maven and kotlin names gradle. When the requested stacks and
+# what they require include no build tool, the defaults of those stacks are
+# added, and if they disagree, the build tool with the lowest rank wins, which
+# is gradle. A build tool that is asked for, or that a stack requires, as
+# android requires gradle, overrides every default, and more than one may be
+# asked for.
+resolve_stacks() {
+  python3 - "$STACKS_SRC" "$STACK_LIST" <<'PY'
+import os, sys
+
+src, list_path = sys.argv[1], sys.argv[2]
+
+def fail(message):
+    print(f"ERROR: {message}", file=sys.stderr)
+    sys.exit(1)
+
+def lines(path):
+    if not os.path.isfile(path):
+        return []
+    with open(path) as fh:
+        return [line.strip() for line in fh if line.strip() and not line.startswith("#")]
+
+def requires(name):
+    return lines(os.path.join(src, name, "requires"))
+
+def build_tool_rank(name):
+    rank = lines(os.path.join(src, name, "build-tool"))
+    return int(rank[0]) if rank else None
+
+def closure(names, origin):
+    needed, pending = set(), list(names)
+    while pending:
+        name = pending.pop()
+        if name in needed:
+            continue
+        if not os.path.isdir(os.path.join(src, name)):
+            fail(f"{origin} names the tech stack {name}, which the template does not have.")
+        needed.add(name)
+        pending.extend(requires(name))
+    return needed
+
+wanted = lines(list_path)
+needed = closure(wanted, list_path)
+
+if not any(build_tool_rank(name) is not None for name in needed):
+    defaults = set()
+    for name in needed:
+        for tool in lines(os.path.join(src, name, "default-build-tool")):
+            if not os.path.isdir(os.path.join(src, tool)) or build_tool_rank(tool) is None:
+                fail(f"the tech stack {name} names {tool} as its default build tool, which is not a build tool stack.")
+            defaults.add(tool)
+    if defaults:
+        chosen = min(defaults, key=lambda tool: (build_tool_rank(tool), tool))
+        needed = closure(wanted + [chosen], list_path)
+
+order, done = [], set()
+while len(order) < len(needed):
+    ready = sorted(n for n in needed - done if set(requires(n)) <= done)
+    if not ready:
+        fail("the template's tech stacks require each other in a loop: " + ", ".join(sorted(needed - done)))
+    order.append(ready[0])
+    done.add(ready[0])
+print("\n".join(order))
+PY
+}
+RESOLVED_STACKS=()
+resolved="$(resolve_stacks)" || exit 1
+while IFS= read -r stack; do
+  [[ -n "$stack" ]] && RESOLVED_STACKS+=("$stack")
+done <<< "$resolved"
+
+# .devcontainer/stacks/ is generated on every run and belongs to the template, so
+# it is removed and written again whole. It holds the stacks image's Dockerfile,
+# the stacks' firewall settings as stacks.conf, each stack's support files under
+# its own name, each stack's devcontainer.<stack>.overlay.json, and STACKS, the
+# resolved stacks in order, which ensure-base-image.sh names the image after.
+# With no stacks the directory does not exist, and the project builds on the
+# base image directly.
+STACKS_OUT="$DEVCONTAINER/stacks"
+rm -rf "$STACKS_OUT"
+STACK_OVERLAYS=()
+if [[ ${#RESOLVED_STACKS[@]} -gt 0 ]]; then
+  echo "  Writing .devcontainer/stacks/ for: ${RESOLVED_STACKS[*]}"
+  mkdir -p "$STACKS_OUT"
+  printf '%s\n' "${RESOLVED_STACKS[@]}" > "$STACKS_OUT/STACKS"
+  {
+    echo "# Generated by init.sh from the template's tech stacks. Do not edit it: it is"
+    echo "# written again on every run. ensure-base-image.sh builds it on the host as the"
+    echo "# shared stacks image, between the base image and project-specific/Dockerfile."
+    echo "ARG BASE_IMAGE"
+    echo 'FROM ${BASE_IMAGE}'
+  } > "$STACKS_OUT/Dockerfile"
+  {
+    echo "# Generated by init.sh from the template's tech stacks. Do not edit it: it is"
+    echo "# written again on every run. The stacks image bakes it in as root, and the"
+    echo "# egress firewall sources it after the template's conf.sh and before the"
+    echo "# project's."
+  } > "$STACKS_OUT/stacks.conf"
+  for stack in "${RESOLVED_STACKS[@]}"; do
+    src="$STACKS_SRC/$stack"
+    if [[ -f "$src/Dockerfile" ]]; then
+      { echo ""; echo "# --- tech stack: $stack ---"; cat "$src/Dockerfile"; } >> "$STACKS_OUT/Dockerfile"
+    fi
+    if [[ -f "$src/conf.sh" ]]; then
+      { echo ""; echo "# --- tech stack: $stack ---"; cat "$src/conf.sh"; } >> "$STACKS_OUT/stacks.conf"
+    fi
+    if [[ -f "$src/devcontainer.overlay.json" ]]; then
+      cp "$src/devcontainer.overlay.json" "$STACKS_OUT/devcontainer.$stack.overlay.json"
+      STACK_OVERLAYS+=("$STACKS_OUT/devcontainer.$stack.overlay.json")
+    fi
+    for file in "$src"/*; do
+      [[ -e "$file" ]] || continue
+      case "$(basename "$file")" in
+        Dockerfile|conf.sh|devcontainer.overlay.json|gitignore|requires|README.md|seed|build-tool|default-build-tool) continue ;;
+      esac
+      mkdir -p "$STACKS_OUT/$stack"
+      cp -R "$file" "$STACKS_OUT/$stack/"
+    done
+  done
+  {
+    echo ""
+    echo "# Keep this step last. It bakes the stacks' firewall settings into the image"
+    echo "# as root, which is the only copy the egress firewall reads."
+    echo "COPY --chown=root:root --chmod=0644 stacks.conf /etc/devcontainer/stacks.conf"
+  } >> "$STACKS_OUT/Dockerfile"
+fi
+
+# Each stack's seed/ holds files the project needs at its root, such as Gradle's
+# wrapper. Each one is copied, at the same relative path and with its mode, only
+# when the project does not have it, and from then on it is the project's own:
+# no later run, not even --reset, overwrites it, because the project changes it
+# itself, as when it upgrades its wrapper.
+for stack in ${RESOLVED_STACKS[@]+"${RESOLVED_STACKS[@]}"}; do
+  seed_dir="$STACKS_SRC/$stack/seed"
+  [[ -d "$seed_dir" ]] || continue
+  while IFS= read -r rel; do
+    rel="${rel#./}"
+    if [[ ! -e "$TARGET/$rel" ]]; then
+      echo "  Seeding $rel from the $stack tech stack..."
+      mkdir -p "$(dirname "$TARGET/$rel")"
+      cp -p "$seed_dir/$rel" "$TARGET/$rel"
+    fi
+  done < <(cd "$seed_dir" && find . -type f | sort)
+done
+
 # The jCodeMunch file watcher, baseline-owned like the scripts above.
 #
 # Two pieces, and they are separate on purpose:
@@ -325,11 +538,12 @@ chmod +x "$DEVCONTAINER/firewall-deferred/install.sh" "$DEVCONTAINER/firewall-de
 overlay_rc=0
 overlay_devcontainer_json \
   "$SCRIPT_DIR/dot_devcontainer/devcontainer.json" \
-  "$DEVCONTAINER/project-specific/devcontainer.overlay.json" \
-  "$DEVCONTAINER/devcontainer.json" || overlay_rc=$?
+  "$DEVCONTAINER/devcontainer.json" \
+  ${STACK_OVERLAYS[@]+"${STACK_OVERLAYS[@]}"} \
+  "$DEVCONTAINER/project-specific/devcontainer.overlay.json" || overlay_rc=$?
 case "$overlay_rc" in
   0)
-    echo "  Wrote devcontainer.json from the template and project-specific/devcontainer.overlay.json."
+    echo "  Wrote devcontainer.json from the template, the tech stacks' overlays and project-specific/devcontainer.overlay.json."
     DCJ_RESTORE="take the key that replaces it out of project-specific/devcontainer.overlay.json"
     ;;
   3)
@@ -469,10 +683,27 @@ if [[ $RESET_MEMORY -eq 1 ]]; then
 fi
 
 # --- .gitignore ---
-if [[ ! -f "$TARGET/.gitignore" ]] || ! grep -q "devcontainer-state/" "$TARGET/.gitignore"; then
-  echo "Adding devcontainer-state/ to .gitignore..."
-  echo "devcontainer-state/" >> "$TARGET/.gitignore"
-fi
+# devcontainer-state/ and each tech stack's gitignore lines are appended when the
+# file lacks them, each as a whole line. A file that does not end in a newline
+# gets one first, so an appended line never joins the last one.
+add_to_gitignore() {
+  local line="$1" file="$TARGET/.gitignore"
+  if [[ -f "$file" ]] && grep -qxF -- "$line" "$file"; then
+    return 0
+  fi
+  if [[ -s "$file" ]] && [[ -n "$(tail -c 1 "$file")" ]]; then
+    echo "" >> "$file"
+  fi
+  echo "Adding $line to .gitignore..."
+  echo "$line" >> "$file"
+}
+add_to_gitignore "devcontainer-state/"
+for stack in ${RESOLVED_STACKS[@]+"${RESOLVED_STACKS[@]}"}; do
+  [[ -f "$STACKS_SRC/$stack/gitignore" ]] || continue
+  while IFS= read -r line; do
+    [[ -n "$line" && "$line" != \#* ]] && add_to_gitignore "$line"
+  done < "$STACKS_SRC/$stack/gitignore"
+done
 
 echo ""
 echo "Done."

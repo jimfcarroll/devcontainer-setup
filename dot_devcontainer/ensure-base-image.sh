@@ -16,11 +16,21 @@
 # and this script re-points that alias at the current version on every start, so
 # devcontainer.json never has to change when the version does.
 #
+# A project with tech stacks has a .devcontainer/stacks/ directory, which init.sh
+# generates. For such a project this script also builds the shared stacks image
+# from stacks/Dockerfile, on top of the base image, and tags it
+# devcontainer-stacks:<version>-<stacks>, with the stacks in the order STACKS
+# lists them, joined by dashes. Every project with the same stacks on the same
+# template version shares that image, and the project's alias points at it
+# instead of the base image.
+#
 # VS Code's "Rebuild Without Cache" cannot reach this image, because the
 # devcontainer tooling never tells initializeCommand that it was chosen. To
 # refresh the base image, run this script by hand with --rebuild, which builds
-# the current version again with --no-cache --pull, and then rebuild the
-# container normally.
+# the current version again with --no-cache --pull, and the stacks image, if
+# there is one, with --no-cache, and then rebuild the container normally. The
+# stacks image is built without --pull, because its base is a local image that
+# no registry has.
 #
 # The project build finds ALIAS only in the local Docker image store. That is
 # where the default buildx builder looks, but a builder that uses the
@@ -88,7 +98,34 @@ else
     docker build --tag "$image" --file "$here/Dockerfile" "$here"
 fi
 
+# The image the project's alias points at: the stacks image when the project has
+# tech stacks, and the base image otherwise.
+target="$image"
+stacks_dir="$here/stacks"
+if [ -f "$stacks_dir/Dockerfile" ]; then
+    [ -f "$stacks_dir/STACKS" ] \
+        || fail "$stacks_dir/STACKS is missing. Re-run the template's init.sh to restore it."
+    stacks="$(grep -v '^$' "$stacks_dir/STACKS" | paste -sd- -)"
+    [ -n "$stacks" ] \
+        || fail "$stacks_dir/STACKS names no stacks. Re-run the template's init.sh to restore it."
+    target="devcontainer-stacks:$version-$stacks"
+    if [[ ! "$version-$stacks" =~ $tag_re ]] || [ "${#version}" -gt 100 ] || [ "$(( ${#version} + ${#stacks} + 1 ))" -gt 128 ]; then
+        fail "the stacks image tag \"$version-$stacks\" is not a valid Docker tag."
+    fi
+    if [ "$rebuild" -eq 1 ]; then
+        echo "Rebuilding the devcontainer stacks image $target from scratch..."
+        docker build --no-cache --build-arg BASE_IMAGE="$image" \
+            --tag "$target" --file "$stacks_dir/Dockerfile" "$stacks_dir"
+    elif docker image inspect "$target" >/dev/null 2>&1; then
+        echo "The devcontainer stacks image $target already exists."
+    else
+        echo "Building the devcontainer stacks image $target..."
+        docker build --build-arg BASE_IMAGE="$image" \
+            --tag "$target" --file "$stacks_dir/Dockerfile" "$stacks_dir"
+    fi
+fi
+
 if [ -n "$alias_name" ]; then
-    docker tag "$image" "$alias_name"
-    echo "Tagged $image as $alias_name."
+    docker tag "$target" "$alias_name"
+    echo "Tagged $target as $alias_name."
 fi

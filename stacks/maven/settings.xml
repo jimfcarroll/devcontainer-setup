@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Maven's global settings for this container, written by the template's maven
+     tech stack. The local repository is kept in the workspace, which is
+     bind-mounted from the host, so that downloaded dependencies survive a
+     rebuild of the container. A project or user settings file can still
+     override it. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <localRepository>/workspace/.m2/repository</localRepository>
+</settings>

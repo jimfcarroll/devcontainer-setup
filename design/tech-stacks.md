@@ -60,8 +60,9 @@ The user made each of these decisions on 2026-12-17.
    lists.
 
 5. **No stacks means a Python project.** The base image already has Python, `pip`,
-   `uv` and the `venv` module, and `post-create.sh` already builds `.venv` from
-   `requirements.txt`. So a project with no stacks is ready for Python, and
+   `uv` and the `venv` module, and `post-create.sh` builds `.venv` in every
+   container and installs `requirements.txt` or `pyproject.toml` into it when
+   either exists. So a project with no stacks is ready for Python, and
    `--python` is accepted as a flag that adds nothing, so that a command such as
    `--python --web` reads naturally.
 

@@ -24,9 +24,13 @@
 # template version shares that image, and the project's alias points at it
 # instead of the base image.
 #
-# VS Code's "Rebuild Without Cache" cannot reach this image, because the
-# devcontainer tooling never tells initializeCommand that it was chosen. To
-# refresh the base image, run this script by hand with --rebuild, which builds
+# VS Code's "Rebuild Without Cache" cannot be used at all. It builds the project
+# layer with --pull, and no registry has ALIAS, so the build fails with "pull
+# access denied". It could not have refreshed this image anyway, because the
+# devcontainer tooling never tells initializeCommand that it was chosen. The
+# template's clean-images.sh removes the project's images, these images and the
+# build cache, so that the next plain rebuild starts from scratch. To refresh only
+# the base image, run this script by hand with --rebuild, which builds
 # the current version again with --no-cache --pull, and the stacks image, if
 # there is one, with --no-cache, and then rebuild the container normally. The
 # stacks image is built without --pull, because its base is a local image that

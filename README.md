@@ -27,8 +27,10 @@ skills in `project_dot_claude/skills/` and a `docs/invariants.md`.
 - State survives rebuilds. `~/.claude` and the shell history are bind mounts of
   `devcontainer-state/` in the project, which `init.sh` adds to the project's
   `.gitignore`.
-- `post-create.sh` builds a `.venv` from `requirements.txt` or `pyproject.toml`
-  when either exists.
+- `post-create.sh` builds a `.venv` in every container, whatever its tech
+  stacks, because `devcontainer.json` points VS Code's Python extension at it.
+  It installs `requirements.txt` or `pyproject.toml` into it when either
+  exists. `init.sh` adds `.venv/` to the project's `.gitignore`.
 - The image has two layers, or three with tech stacks. The template's
   `Dockerfile` is a base image that every project on the same template version
   shares. A project's tech stacks, such as Kotlin or Android, are built into a
@@ -80,9 +82,13 @@ the build tools, and names the build tool a language stack defaults to, as in
 `--kotlin  (implies --jvm; defaults to --gradle)`. See
 [Tech stacks](#tech-stacks).
 
-Run it from the host before the first container build, and again from inside
-the container after pulling a newer template. Which files it touches depends on
-who owns them.
+`clean-images.sh PROJECT_DIR`, also at the template's root, makes a project's
+next plain "Rebuild Container" build everything without cache; see
+[Rebuilding from scratch](#rebuilding-from-scratch).
+
+Run `init.sh` from the host before the first container build, and again from
+inside the container after pulling a newer template. Which files it touches
+depends on who owns them.
 
 - The template owns everything in `.devcontainer/` except `devcontainer.json`
   and `project-specific/`, including the copy of `conf.sh`, plus
@@ -350,21 +356,42 @@ The script builds the base image only when its tag is missing, so without a bump
 every project keeps using the image it already has. Re-run `init.sh` to carry
 the new version into a project, and rebuild its container.
 
-### Refreshing the base image
+### Rebuilding from scratch
 
-VS Code's "Rebuild Without Cache" rebuilds only the project's layer. The
-devcontainer tooling never tells `initializeCommand` which rebuild was chosen,
-so the base image keeps its cached layers. To refresh it, for example to pick
-up newer packages or a newer `node:20`, run this on the host:
+VS Code's "Rebuild Without Cache" fails on a project built from this template.
+It builds the project's layer with `--no-cache --pull`, and `--pull` makes
+Docker ask Docker Hub for the project's alias, `devcontainer-base:project-...`,
+which exists only in the local image store. The build stops with "pull access
+denied". Use plain "Rebuild Container" instead, after one of these two steps on
+the host.
+
+To refresh the shared images only, for example to pick up newer packages or a
+newer `node:20`, run this in the project:
 
 ```
 .devcontainer/ensure-base-image.sh --rebuild
 ```
 
-It rebuilds the current version with `--no-cache --pull`. Then rebuild the
-container normally. The container start re-points the project's alias at the
-fresh image, and the project's layer is rebuilt on top of it. Other projects on
-the same version pick up the refreshed image the next time they rebuild.
+It rebuilds the base image with `--no-cache --pull`, and the stacks image, if
+the project has one, with `--no-cache`. The container start re-points the
+project's alias at the fresh image, and the project's layer is rebuilt on top of
+it. Other projects on the same version pick up the refreshed image the next time
+they rebuild.
+
+To rebuild everything, the project's own layer included, as "Rebuild Without
+Cache" would, close the project's VS Code window and run this from the
+template's clone:
+
+```
+./clean-images.sh PROJECT_DIR
+```
+
+It lists what it will remove and asks first. It removes the project's
+containers and images, the base image, the project's stacks image and the
+aliases that point at them, prunes Docker's whole build cache, and pulls the
+base image's `FROM` image again. The base image and the build cache are shared,
+so other projects on the same version also build without cache next time, and
+their aliases come back on their next start.
 
 ### Removing old base images
 

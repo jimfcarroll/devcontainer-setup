@@ -24,7 +24,13 @@ ENV_SOURCE='[ -f /workspace/.env ] && set -a && source /workspace/.env && set +a
 grep -qF "$ENV_SOURCE" /home/node/.bashrc 2>/dev/null || echo "$ENV_SOURCE" >> /home/node/.bashrc
 grep -qF "$ENV_SOURCE" /home/node/.zshrc 2>/dev/null || echo "$ENV_SOURCE" >> /home/node/.zshrc
 
-# --- Project Python detection (.venv) ---
+# --- Project Python environment (.venv) ---
+# Every container gets a .venv, whatever its tech stacks. devcontainer.json
+# points VS Code's Python extension at .venv/bin/python, so without one the
+# extension reports an interpreter it cannot resolve, and the venv is also where
+# a tool is installed without touching the system Python. The project's own
+# packages are installed into it only when it has requirements.txt or
+# pyproject.toml.
 cd /workspace
 
 # Every step is guarded with `|| PY_OK=0` so a failure here is recorded but does
@@ -35,47 +41,45 @@ cd /workspace
 # inside any compound command whose status is tested by || or if, so the subshell
 # runs to completion and reports the last command's status -- failures vanish.
 PY_OK=1
-if [ -f requirements.txt ] || [ -f pyproject.toml ]; then
-    echo "Python project detected, setting up .venv..."
+echo "Setting up .venv..."
 
-    # --clear --force is required, not cosmetic. /workspace is bind-mounted, so a
-    # .venv built by the PREVIOUS container survives a rebuild while the
-    # interpreter it symlinks to does not.
-    #   bare `uv venv`        -> exit 2, "A virtual environment already exists"
-    #                            (or an interactive prompt when a TTY is attached)
-    #   `--clear`             -> exit 2 when .venv exists but is NOT a valid venv,
-    #                            i.e. the wreckage a previously-aborted run leaves
-    #   `--clear --force`     -> removes whatever is there and rebuilds
-    # The venv belongs to the container, not the workspace, so recreating it once
-    # per container creation is the correct semantics; deps reinstall just below.
-    uv venv --clear --force .venv || PY_OK=0
+# --clear --force is required, not cosmetic. /workspace is bind-mounted, so a
+# .venv built by the PREVIOUS container survives a rebuild while the
+# interpreter it symlinks to does not.
+#   bare `uv venv`        -> exit 2, "A virtual environment already exists"
+#                            (or an interactive prompt when a TTY is attached)
+#   `--clear`             -> exit 2 when .venv exists but is NOT a valid venv,
+#                            i.e. the wreckage a previously-aborted run leaves
+#   `--clear --force`     -> removes whatever is there and rebuilds
+# The venv belongs to the container, not the workspace, so recreating it once
+# per container creation is the correct semantics; deps reinstall just below.
+uv venv --clear --force .venv || PY_OK=0
 
-    if [ $PY_OK -eq 1 ] && [ -f requirements.txt ]; then
-        echo "Installing requirements.txt..."
-        uv pip install -r requirements.txt --python .venv/bin/python || PY_OK=0
-    fi
+if [ $PY_OK -eq 1 ] && [ -f requirements.txt ]; then
+    echo "Installing requirements.txt..."
+    uv pip install -r requirements.txt --python .venv/bin/python || PY_OK=0
+fi
 
-    if [ $PY_OK -eq 1 ] && [ -f pyproject.toml ]; then
-        echo "Installing project (editable) from pyproject.toml..."
-        uv pip install -e . --python .venv/bin/python || PY_OK=0
-    fi
+if [ $PY_OK -eq 1 ] && [ -f pyproject.toml ]; then
+    echo "Installing project (editable) from pyproject.toml..."
+    uv pip install -e . --python .venv/bin/python || PY_OK=0
+fi
 
-    if [ $PY_OK -eq 0 ]; then
-        cat >&2 <<'EOF'
-
-================================================================
-ERROR: Python environment setup failed.
-
-  Recover without rebuilding the container:
-    cd /workspace
-    uv venv --clear --force .venv
-    uv pip install -r requirements.txt --python .venv/bin/python
-================================================================
-
-EOF
-    fi
-else
-    echo "No Python project detected, skipping .venv setup"
+# The recovery commands name only the files this project has.
+if [ $PY_OK -eq 0 ]; then
+    {
+        echo ""
+        echo "================================================================"
+        echo "ERROR: Python environment setup failed."
+        echo ""
+        echo "  Recover without rebuilding the container:"
+        echo "    cd /workspace"
+        echo "    uv venv --clear --force .venv"
+        [ -f requirements.txt ] && echo "    uv pip install -r requirements.txt --python .venv/bin/python"
+        [ -f pyproject.toml ] && echo "    uv pip install -e . --python .venv/bin/python"
+        echo "================================================================"
+        echo ""
+    } >&2
 fi
 
 # --- jCodeMunch: register the MCP client and index the workspace -------------

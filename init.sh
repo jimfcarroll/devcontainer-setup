@@ -695,8 +695,9 @@ if [[ $RESET_MEMORY -eq 1 ]]; then
 fi
 
 # --- .gitignore ---
-# devcontainer-state/ and each tech stack's gitignore lines are appended when the
-# file lacks them, each as a whole line. A file that does not end in a newline
+# devcontainer-state/, .venv/ and each tech stack's gitignore lines are appended
+# when the file lacks them, each as a whole line. post-create.sh builds .venv/ in
+# every container. A file that does not end in a newline
 # gets one first, so an appended line never joins the last one.
 add_to_gitignore() {
   local line="$1" file="$TARGET/.gitignore"
@@ -710,6 +711,7 @@ add_to_gitignore() {
   echo "$line" >> "$file"
 }
 add_to_gitignore "devcontainer-state/"
+add_to_gitignore ".venv/"
 for stack in ${RESOLVED_STACKS[@]+"${RESOLVED_STACKS[@]}"}; do
   [[ -f "$STACKS_SRC/$stack/gitignore" ]] || continue
   while IFS= read -r line; do
